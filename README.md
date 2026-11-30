@@ -179,7 +179,7 @@ node test-runner.mjs ../../tests/weapon_physics_test.luau
 cd ../..
 ```
 
-Test saat ini: **9 test state machine + 21 test damage/util = 30 test**, semua
+Test saat ini: **11 test state machine + 23 test damage/util = 34 test**, semua
 lulus dengan Luau asli (v739) lewat `@luau-rs/luau`.
 
 ---
@@ -197,6 +197,15 @@ lulus dengan Luau asli (v739) lewat `@luau-rs/luau`.
   memori (game tetap jalan). Di published game, rating & statistik tersimpan.
 
 Penjelasan lengkap: [`docs/ARSITEKTUR.md`](docs/ARSITEKTUR.md).
+
+---
+
+## Dokumen lain
+
+- [`docs/INSTALASI.md`](docs/INSTALASI.md) — pemasangan detail, Rojo, troubleshooting.
+- [`docs/KONTROL.md`](docs/KONTROL.md) — kontrol, mekanik senjata, ekonomi, tips.
+- [`docs/ARSITEKTUR.md`](docs/ARSITEKTUR.md) — desain sistem, model data, keamanan.
+- [`docs/CARA-KERJA.md`](docs/CARA-KERJA.md) — matching, penonton, disconnect.
 
 ---
 

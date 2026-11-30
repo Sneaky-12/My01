@@ -279,8 +279,8 @@ Runner: `tools/nodecheck/test-runner.mjs` memakai runtime **Luau asli**
 
 ```bash
 cd tools/nodecheck
-node test-runner.mjs ../../tests/round_machine_test.luau   # 9 test
-node test-runner.mjs ../../tests/weapon_physics_test.luau   # 21 test
+node test-runner.mjs ../../tests/round_machine_test.luau   # 11 test
+node test-runner.mjs ../../tests/weapon_physics_test.luau   # 23 test
 ```
 
 Pemeriksaan statis (`tools/check.py`):
