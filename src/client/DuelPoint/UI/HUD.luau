@@ -982,7 +982,11 @@ local function bindEvents(stateRef: any)
 			end
 		end
 		HUD.setSpectatorMode(false)
-		HUD.banner("DUEL DIMULAI", "Ronde pertama sebentar lagi", 2.2, Config.COLORS.Accent)
+		if payload.botMatch then
+			HUD.banner("MODE LATIHAN", `Lawan: {Config.BOT.Name} · lawan bot untuk latihan`, 2.6, Config.COLORS.Accent)
+		else
+			HUD.banner("DUEL DIMULAI", "Ronde pertama sebentar lagi", 2.2, Config.COLORS.Accent)
+		end
 	end)
 
 	Net.event("RoundBanner").OnClientEvent:Connect(function(payload)
@@ -1009,6 +1013,9 @@ local function bindEvents(stateRef: any)
 		CameraController.addShake(0.5 + math.min(1.4, (payload.amount or 10) / 40))
 		Audio.damageTaken()
 		HUD.showDamageDirection(payload.shooterName, payload.fromPosition)
+		if payload.weaponId == "bot" then
+			HUD.notify("danger", `{Config.BOT.Name} menembakmu!`)
+		end
 		--- indikator arah damage sederhana: kilatan merah di pinggir layar
 		local vignette = Theme.new("Frame", {
 			Name = "DamageVignette",

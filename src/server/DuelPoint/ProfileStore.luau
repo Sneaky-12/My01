@@ -14,6 +14,7 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage.DuelPoint.Config)
+local Log = require(ReplicatedStorage.DuelPoint.Log)
 
 local STORE_NAME = "DuelPoint_Profiles_v1"
 
@@ -57,7 +58,7 @@ function ProfileStore.init()
 		enabled = true
 	else
 		enabled = false
-		warn("[DuelPoint] DataStore tidak tersedia, progres hanya disimpan di memori sesi ini.", result)
+		Log.warn("DataStore tidak tersedia, progres hanya disimpan di memori sesi ini.", result)
 	end
 end
 
@@ -102,7 +103,7 @@ function ProfileStore.load(player: Player): Profile
 		if ok and result ~= nil then
 			profile = sanitize(result)
 		elseif not ok then
-			warn(`[DuelPoint] Gagal memuat profil {player.Name}: {result}`)
+			Log.warn(`Gagal memuat profil {player.Name}: {result}`)
 		end
 	end
 	profiles[player.UserId] = profile
@@ -153,7 +154,7 @@ function ProfileStore.save(player: Player)
 			(store :: DataStore):SetAsync(keyFor(player), profile)
 		end)
 		if not ok then
-			warn(`[DuelPoint] Gagal menyimpan profil {player.Name}: {err}`)
+			Log.warn(`Gagal menyimpan profil {player.Name}: {err}`)
 		else
 			dirty[player.UserId] = false
 		end
@@ -194,7 +195,7 @@ function ProfileStore.startAutoSave()
 	end)
 
 	if RunService:IsStudio() then
-		print("[DuelPoint] Studio terdeteksi, profil memakai penyimpanan memori bila API Services mati.")
+		Log.info("Studio terdeteksi, profil memakai penyimpanan memori bila API Services mati.")
 	end
 end
 

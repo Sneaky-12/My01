@@ -18,6 +18,11 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
+local Config: any = nil
+pcall(function()
+	Config = require(ReplicatedStorage.DuelPoint.Config)
+end)
+
 -- Bundler menambahkan `local ___bundled = true` tepat sebelum baris ini.
 -- Di mode Rojo penanda itu tidak ada, jadi modul dibaca dari folder asli.
 local DuelService
@@ -81,6 +86,11 @@ if not ok then
 	Players.PlayerAdded:Connect(showError)
 end
 
-if RunService:IsStudio() then
+-- Log startup memakai Config.DEBUG.Silent agar mode senyap juga berlaku di sini.
+local silent = false
+if Config and Config.DEBUG then
+	silent = Config.DEBUG.Silent == true
+end
+if RunService:IsStudio() and not silent then
 	print("[DuelPoint] Server berjalan di Studio. Gunakan Test > Clients and Servers (2 pemain) untuk mencoba duel.")
 end

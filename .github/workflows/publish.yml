@@ -1,0 +1,107 @@
+name: Build & Publish DuelPoint
+
+# Jalankan manual dari tab "Actions" di GitHub (bisa dari HP lewat browser
+# GitHub / aplikasi GitHub mobile). Tidak perlu Roblox Studio.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_type:
+        description: "Published = langsung rilis, Saved = simpan sebagai draft"
+        required: true
+        default: "Published"
+        type: choice
+        options:
+          - Published
+          - Saved
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tools/build.py"
+      - "tools/publish.py"
+
+jobs:
+  verify:
+    name: Verifikasi (build + test Luau)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install tooling
+        working-directory: tools/nodecheck
+        run: npm install --no-audit --no-fund
+
+      - name: Build bundle
+        run: python3 tools/build.py
+
+      - name: Compile Luau + cek statis
+        run: python3 tools/check.py
+
+      - name: Unit test
+        run: |
+          cd tools/nodecheck
+          node test-runner.mjs ../../tests/round_machine_test.luau
+          node test-runner.mjs ../../tests/weapon_physics_test.luau
+
+      - name: Validasi place .rbxlx
+        run: python3 tests/publish/validate_rbxlx.py
+
+      - name: Simpan bundle sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: duelpoint-bundles
+          path: |
+            dist/DuelPoint_Server.server.luau
+            dist/DuelPoint_Client.client.luau
+          if-no-files-found: error
+
+  publish:
+    name: Publish ke Roblox (Open Cloud)
+    needs: verify
+    runs-on: ubuntu-latest
+    # Hanya jalan kalau secret sudah diisi; kalau belum, step akan gagal dengan
+    # pesan jelas dan tidak merusak apa pun.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: duelpoint-bundles
+          path: dist
+
+      - name: Bangun .rbxlx
+        run: |
+          echo "[ci] bundle tersedia:"
+          ls -lh dist
+          python3 - <<'PY'
+          import importlib.util
+          spec = importlib.util.spec_from_file_location("publish", "tools/publish.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          server = open("dist/DuelPoint_Server.server.luau").read()
+          client = open("dist/DuelPoint_Client.client.luau").read()
+          xml = mod.build_place(server, client)
+          open("dist/DuelPoint_Place.rbxlx", "w").write(xml)
+          print(f"[ci] place siap: {len(xml):,} byte")
+          PY
+
+      - name: Upload ke Roblox
+        env:
+          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
+          ROBLOX_UNIVERSE_ID: ${{ secrets.ROBLOX_UNIVERSE_ID }}
+          ROBLOX_PLACE_ID: ${{ secrets.ROBLOX_PLACE_ID }}
+          VERSION_TYPE: ${{ inputs.version_type || 'Published' }}
+        run: python3 tools/publish.py

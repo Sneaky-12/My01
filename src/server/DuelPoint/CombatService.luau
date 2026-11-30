@@ -19,6 +19,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage.DuelPoint.Config)
 local Net = require(ReplicatedStorage.DuelPoint.Net)
 local WeaponPhysics = require(ReplicatedStorage.DuelPoint.WeaponPhysics)
+local Log = require(ReplicatedStorage.DuelPoint.Log)
 
 local Loadout = require(script.Parent.Loadout)
 local ProfileStore = require(script.Parent.ProfileStore)
@@ -206,6 +207,14 @@ function CombatService.reportHit(player: Player, targetPart: Instance?, hitPosit
 	if not activeDuel or not activeDuel.isCombatActive() then
 		return
 	end
+
+	-- Mode latihan: target adalah model bot.
+	local botModel = activeDuel.getBotModel and activeDuel.getBotModel()
+	if botModel and targetPart and targetPart:IsDescendantOf(botModel) then
+		CombatService.reportBotHit(player, targetPart, hitPosition)
+		return
+	end
+
 	local target = activeDuel.getOpponent(player)
 	if not target or not targetPart then
 		return
@@ -248,7 +257,7 @@ function CombatService.reportHit(player: Player, targetPart: Instance?, hitPosit
 	local valid, reason = WeaponPhysics.validateHit(def, origin, look, hitPos)
 	if not valid then
 		if Config.HUD.ShowDebug then
-			warn(`[DuelPoint] Hit ditolak dari {player.Name}: {reason}`)
+			Log.warn(`Hit ditolak dari {player.Name}: {reason}`)
 		end
 		return
 	end
@@ -287,6 +296,45 @@ function CombatService.reportHit(player: Player, targetPart: Instance?, hitPosit
 
 	if killed then
 		activeDuel.handleKill(player, target, def.Id)
+	end
+end
+
+-- Validasi hit terhadap bot (tetap server-authoritative).
+function CombatService.reportBotHit(player: Player, targetPart: Instance, hitPosition: Vector3?)
+	local loadout = Loadout.get(player)
+	local myCharacter = player.Character
+	local myRoot = myCharacter and myCharacter:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not loadout or not myRoot then
+		return
+	end
+	local def = Loadout.getWeaponDef(loadout)
+	local s = getState(player)
+	local t = now()
+	if t - s.lastShotAt > 1 / math.max(1, def.FireRate) + 0.35 then
+		return
+	end
+	local botPosition = (targetPart :: BasePart).Position
+	local hitPos = hitPosition or botPosition
+	local origin = myRoot.Position
+	local look = (myCharacter :: Model):GetPivot().LookVector
+
+	local valid = WeaponPhysics.validateHit(def, origin, look, hitPos)
+	if not valid then
+		return
+	end
+
+	local partKey = targetPart.Name
+	local lastHit = s.lastHitAt[partKey] or 0
+	local window = if (def.Pellets or 1) > 1 then 0.02 else 0.06
+	if t - lastHit < window then
+		return
+	end
+	s.lastHitAt[partKey] = t
+
+	local distance = (hitPos - origin).Magnitude
+	local damage = WeaponPhysics.computeHitDamage(def, distance, targetPart.Name)
+	if activeDuel and activeDuel.onBotDamaged then
+		activeDuel.onBotDamaged(damage, targetPart.Name)
 	end
 end
 

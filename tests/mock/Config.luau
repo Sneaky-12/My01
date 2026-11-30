@@ -307,7 +307,36 @@ Config.AUDIO = {
 }
 
 -- ============================================================
--- 11. NETWORK
+-- 11. MODE LATIHAN (BOT)
+-- ============================================================
+-- SoloPractice = true  -> bila hanya ada 1 pemain, SPARBOT muncul sebagai
+-- lawan agar kamu bisa bermain sendirian (mis. di HP Android).
+-- Set false untuk hanya bermain melawan manusia.
+Config.BOT = {
+	Enabled = true,
+	Name = "SPARBOT",
+	MaxHealth = 100,
+	Damage = 14,
+	FireInterval = 0.55, -- detik antar tembakan bot
+	Accuracy = 0.55, -- 0..1 peluang tembakan mengarah tepat
+	ReactionTime = 0.9, -- jeda sebelum bot menembak setelah ronde mulai
+	MoveSpeed = 13,
+	PreferredRange = 42, -- jarak ideal bot dari pemain (stud)
+	StartDelay = 2.0, -- jeda sebelum bot muncul di lobby solo
+}
+
+-- ============================================================
+-- 12. DEBUG & LOGGING
+-- ============================================================
+-- Silent = true  -> semua print/warn DuelPoint dimatikan (mode senyap).
+-- Berguna untuk build "bersih" tanpa jejak log di Output.
+Config.DEBUG = {
+	Silent = false,
+	ShowHitRejections = false, -- log alasan hit ditolak (untuk tuning)
+}
+
+-- ============================================================
+-- 13. NETWORK
 -- ============================================================
 
 Config.NET = {

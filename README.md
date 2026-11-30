@@ -32,6 +32,41 @@ Roblox Studio.
 
 ---
 
+## Tanpa Roblox Studio? (Android)
+
+Kamu **tidak perlu Studio** untuk menjalankan DuelPoint. Pakai jalur otomatis
+GitHub Actions → Roblox Open Cloud:
+
+1. Buat experience kosong di [create.roblox.com](https://create.roblox.com)
+   (bisa dari browser HP), catat **Universe ID** & **Place ID**.
+2. Buat **API Key Open Cloud** dengan scope `universe-places` (Write).
+3. Simpan sebagai GitHub Secrets: `ROBLOX_API_KEY`, `ROBLOX_UNIVERSE_ID`,
+   `ROBLOX_PLACE_ID`.
+4. Tab **Actions** → **Build & Publish DuelPoint** → **Run workflow**.
+5. Mainkan lewat aplikasi **Roblox di HP**. Sendirian? **SPARBOT** otomatis
+   muncul sebagai lawan latihan.
+
+Panduan langkah demi langkah: [`docs/PUBLISH-TANPA-STUDIO.md`](docs/PUBLISH-TANPA-STUDIO.md).
+
+### Mode senyap (tanpa logger)
+
+```lua
+Config.DEBUG.Silent = true   -- matikan semua print/warn DuelPoint
+Config.DEBUG.ShowHitRejections = false
+```
+
+Semua log proyek melewati modul `Log.luau`, jadi satu saklar mematikan
+seluruhnya — tidak ada jejak di Output.
+
+### Batasan (baca ini)
+
+| Permintaan | Status |
+| --- | --- |
+| Game duel 1v1 sendiri, publish & main di Android | ✅ Didukung (jalur Open Cloud) |
+| Cheat / mod / reverse-engineer **RIVALS** (game orang lain) | ❌ Tidak dibuat — melanggar ToS Roblox & AUP GitHub |
+| Upload APK modding RIVALS ke GitHub Releases | ❌ Tidak didukung — repo bisa di-takedown |
+| Upload APK buatanmu sendiri | ⚠️ Boleh secara teknis, tapi APK bukan cara menjalankan game Roblox |
+
 ## Mulai cepat (2 menit)
 
 ### Cara A — Single-file (paling mudah, tanpa Rojo)

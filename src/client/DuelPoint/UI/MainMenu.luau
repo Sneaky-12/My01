@@ -334,7 +334,7 @@ local function build()
 	local rules = Theme.panel({
 		Name = "Rules",
 		Position = UDim2.new(0, 40, 0, 380),
-		Size = UDim2.new(0, 360, 0, 180),
+		Size = UDim2.new(0, 360, 0, 200),
 		Parent = screen,
 	})
 	Theme.label({
@@ -346,6 +346,19 @@ local function build()
 		Text = "CARA BERMAIN",
 		Parent = rules,
 	})
+	Theme.label({
+		Name = "BotInfo",
+		Position = UDim2.new(0, 18, 0, 120),
+		Size = UDim2.new(1, -36, 0, 34),
+		TextSize = 10,
+		TextColor3 = Config.COLORS.Accent,
+		Text = Config.BOT.Enabled
+			and `Solo? Kamu akan melawan {Config.BOT.Name} otomatis bila sendirian.`
+			or "Mode bot dimatikan (Config.BOT.Enabled = false).",
+		TextWrapped = true,
+		Parent = rules,
+	})
+
 	Theme.label({
 		Position = UDim2.new(0, 18, 0, 34),
 		Size = UDim2.new(1, -36, 0, 130),

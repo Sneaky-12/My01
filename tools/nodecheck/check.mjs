@@ -21,7 +21,8 @@ let ok = 0, failed = 0;
 for (const file of targets.sort()) {
   const source = fs.readFileSync(file, 'utf8');
   try {
-    lua.compile(source, { name: path.relative(root, file) });
+    // load() memberi pesan error dengan nomor baris (compile() hanya jumlah).
+    lua.load(source, { name: path.relative(root, file) });
     ok++;
   } catch (e) {
     failed++;

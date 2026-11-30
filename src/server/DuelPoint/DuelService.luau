@@ -22,6 +22,7 @@ local RunService = game:GetService("RunService")
 local Config = require(ReplicatedStorage.DuelPoint.Config)
 local Net = require(ReplicatedStorage.DuelPoint.Net)
 local Util = require(ReplicatedStorage.DuelPoint.Util)
+local Log = require(ReplicatedStorage.DuelPoint.Log)
 
 local Loadout = require(script.Parent.Loadout)
 local ProfileStore = require(script.Parent.ProfileStore)
@@ -31,6 +32,7 @@ local RoundMachine = require(script.Parent.Game.RoundMachine)
 local SpawnManager = require(script.Parent.Game.SpawnManager)
 local Effects = require(script.Parent.Game.Effects)
 local RateLimiter = require(script.Parent.RateLimiter)
+local BotService = require(script.Parent.Game.BotService)
 
 export type DuelRecord = {
 	player: Player,
@@ -50,6 +52,8 @@ local machine: any = nil
 local isRunning = false
 local isFinalizing = false
 local spectators: { [Player]: boolean } = {}
+local botMatch = false
+local botScore = 0
 local rng = Random.new()
 local sendingSnapshot = false
 
@@ -88,6 +92,20 @@ local function broadcastState()
 		if loadout then
 			payload.loadouts[tostring(player.UserId)] = Loadout.toClient(loadout)
 		end
+	end
+	if botMatch then
+		table.insert(payload.players, {
+			userId = 0,
+			name = Config.BOT.Name,
+			index = 2,
+			kills = 0,
+			deaths = 0,
+			streak = 0,
+			alive = BotService.isAlive(),
+			isBot = true,
+		})
+		payload.scores["0"] = botScore
+		payload.botMatch = true
 	end
 	Net.event("StateChanged"):FireAllClients(payload)
 end
@@ -159,8 +177,8 @@ local function isSpectator(player: Player): boolean
 end
 
 local function getPlayerByUserIdString(id: string?): Player?
-	if not id then
-		return nil
+	if not id or id == "0" then
+		return nil -- "0" = bot
 	end
 	for _, player in matchPlayers do
 		if tostring(player.UserId) == id then
@@ -249,6 +267,17 @@ local function beginRound(round: number)
 			end
 		end
 	end
+	if botMatch then
+		local botSpawn = SpawnManager.getDuelSpawn(2)
+		BotService.spawn(botSpawn)
+		BotService.setFrozen(true)
+		BotService.setActive(false)
+		for _, player in matchPlayers do
+			BotService.setTarget(player)
+			break
+		end
+		SpawnManager.spawnEffect(botSpawn, Config.COLORS.Danger)
+	end
 	bannerAll(`RONDE {round}`, "BERSIAP", Config.FREEZE_TIME, Config.COLORS.Accent)
 	broadcastState()
 end
@@ -265,6 +294,10 @@ local function releasePlayersForCombat()
 				Net.event("LoadoutChanged"):FireClient(player, Loadout.toClient(loadout), { type = "roundLive" })
 			end
 		end
+	end
+	if botMatch then
+		BotService.setFrozen(false)
+		BotService.setActive(true)
 	end
 	bannerAll("MULAI!", nil, 0.8, Config.COLORS.Success)
 	broadcastState()
@@ -322,6 +355,23 @@ local function endRound(winnerPlayer: Player?, reason: string)
 end
 
 local function onRoundEnd(round: number, winnerKey: string?, reason: string)
+	if winnerKey == "0" and botMatch then
+		-- Bot memenangkan ronde.
+		botScore += 1
+		for _, player in matchPlayers do
+			local loadout = Loadout.get(player)
+			if loadout then
+				Loadout.addCash(loadout, Config.ECONOMY.RoundLoseReward)
+				Net.event("LoadoutChanged"):FireClient(player, Loadout.toClient(loadout), {
+					type = "reward",
+					amount = Config.ECONOMY.RoundLoseReward,
+				})
+			end
+		end
+		bannerAll(`${Config.BOT.Name} MENANG`, `Ronde {machine.round} · {reason}`, Config.ROUND_END_BANNER, Config.COLORS.Danger)
+		broadcastState()
+		return
+	end
 	endRound(getPlayerByUserIdString(winnerKey), reason or "Ronde selesai")
 end
 
@@ -349,6 +399,19 @@ local function finalizeMatch()
 			tie = true
 		end
 	end
+	if botMatch then
+		-- Bandingkan skor pemain vs skor bot.
+		local playerScore = 0
+		for _, player in matchPlayers do
+			playerScore = score[player] or 0
+		end
+		if botScore > playerScore then
+			winner = nil
+			tie = false
+		elseif botScore == playerScore then
+			tie = true
+		end
+	end
 
 	local summary = {}
 	for _, player in matchPlayers do
@@ -368,7 +431,7 @@ local function finalizeMatch()
 		return a.score > b.score
 	end)
 
-	local winnerName = (winner and not tie) and Util.getDisplayName(winner) or "Tidak ada"
+	local winnerName = (winner and not tie) and Util.getDisplayName(winner) or (tie and "Tidak ada" or Config.BOT.Name)
 	Net.event("DuelEnded"):FireAllClients({
 		winnerUserId = winner and winner.UserId or nil,
 		winnerName = winnerName,
@@ -380,6 +443,10 @@ local function finalizeMatch()
 	for _, player in matchPlayers do
 		local record = records[player]
 		local won = (not tie) and player == winner
+		if botMatch then
+			-- Melawan bot: menang hanya bila skor pemain > skor bot.
+			won = (score[player] or 0) > botScore
+		end
 		local loadout = Loadout.get(player)
 		local profile = ProfileStore.addMatch(
 			player,
@@ -410,6 +477,9 @@ local function finalizeMatch()
 		end
 		-- Pemain yang sudah keluar sudah disimpan di handlePlayerRemoving.
 
+		BotService.cleanup()
+		botMatch = false
+		botScore = 0
 		matchPlayers = {}
 		isRunning = false
 		isFinalizing = false
@@ -427,7 +497,7 @@ end
 -- ============================================================
 
 function DuelService.handleKill(killer: Player, victim: Player, weaponId: string)
-	if not machine or machine.state ~= "Active" then
+	if not machine or machine.state ~= "Active" or botMatch then
 		return
 	end
 	local killerRecord = records[killer]
@@ -452,6 +522,55 @@ function DuelService.handleKill(killer: Player, victim: Player, weaponId: string
 	machine:finishRound(tostring(killer.UserId), `Dikalahkan {Util.getDisplayName(killer)}`)
 end
 
+-- Dipanggil BotService saat bot mati.
+function DuelService.handleBotDeath()
+	if not machine or machine.state ~= "Active" then
+		return
+	end
+	local player = matchPlayers[1]
+	if not player then
+		return
+	end
+	local record = records[player]
+	if record then
+		record.kills += 1
+	end
+	local loadout = Loadout.get(player)
+	if loadout then
+		Loadout.addCash(loadout, Config.ECONOMY.KillReward)
+		Net.event("LoadoutChanged"):FireClient(player, Loadout.toClient(loadout), {
+			type = "reward",
+			amount = Config.ECONOMY.KillReward,
+		})
+	end
+	machine:finishRound(tostring(player.UserId), `{Config.BOT.Name} hancur`)
+end
+
+-- Dipanggil BotService saat pemain mati oleh bot.
+function DuelService.handleBotKillPlayer()
+	if not machine or machine.state ~= "Active" then
+		return
+	end
+	machine:finishRound("0", "Kamu dikalahkan SPARBOT")
+end
+
+-- Busur kecil: bot menerima damage dari reportHit pemain (lihat CombatService).
+function DuelService.onBotDamaged(amount: number, partName: string)
+	local player = matchPlayers[1]
+	if player then
+		local record = records[player]
+		if record then
+			record.damageDealt += amount
+		end
+		Net.event("HitConfirm"):FireClient(player, {
+			kind = (BotService.isAlive() and "normal") or "kill",
+			damage = amount,
+			headshot = partName == "Head",
+		})
+	end
+	BotService.applyDamage(amount)
+end
+
 function DuelService.recordDamage(player: Player, amount: number)
 	local record = records[player]
 	if record then
@@ -474,6 +593,18 @@ function DuelService.getRecordSnapshot(player: Player)
 end
 
 local function handlePlayerRemoving(player: Player)
+	if botMatch and records[player] and machine then
+		records[player] = nil
+		spectators[player] = nil
+		ProfileStore.release(player)
+		BotService.cleanup()
+		task.delay(0.2, function()
+			if machine then
+				machine:finishMatch(nil)
+			end
+		end)
+		return
+	end
 	local wasDuelist = records[player] ~= nil
 	local snapshot = DuelService.getRecordSnapshot(player)
 	local loadout = Loadout.get(player)
@@ -706,6 +837,10 @@ function DuelService.isCombatActive(): boolean
 	return machine ~= nil and machine:isCombatActive()
 end
 
+function DuelService.getBotModel(): Model?
+	return BotService.getModel()
+end
+
 function DuelService.getOpponent(player: Player): Player?
 	for _, other in matchPlayers do
 		if other ~= player then
@@ -743,6 +878,10 @@ function checkAutoStart()
 			table.insert(candidates, player)
 		end
 	end
+	if #candidates == 1 and Config.BOT.Enabled then
+		DuelService.startSoloMatch(candidates[1])
+		return
+	end
 	if #candidates < 2 then
 		return
 	end
@@ -752,11 +891,65 @@ function checkAutoStart()
 	DuelService.startMatch(candidates[1], candidates[2])
 end
 
+-- Mulai match latihan melawan SPARBOT (1 pemain).
+function DuelService.startSoloMatch(player: Player): boolean
+	if isRunning or not machine then
+		return false
+	end
+	isRunning = true
+	botMatch = true
+	botScore = 0
+	matchPlayers = { player }
+	score = { [player] = 0 }
+	records = {}
+
+	records[player] = {
+		player = player,
+		index = 1,
+		kills = 0,
+		deaths = 0,
+		damageDealt = 0,
+		streak = 0,
+	}
+	spectators[player] = nil
+	local profile = ProfileStore.get(player)
+	Loadout.create(player, Loadout.computeStartCash(profile and profile.rating or 0))
+	CombatService.setupPlayer(player)
+	attachCharacterSpawnControl(player)
+	spawnDuelCharacter(player)
+	BotService.setTarget(player)
+
+	Net.event("DuelStarted"):FireClient(player, {
+		opponentUserId = 0,
+		opponentName = Config.BOT.Name,
+		maxRounds = Config.MAX_ROUNDS,
+		roundTime = Config.ROUND_TIME,
+		youAreFirst = true,
+		botMatch = true,
+	})
+	Net.event("LoadoutChanged"):FireClient(player, Loadout.toClient(Loadout.get(player) :: any), { type = "matchStart" })
+	Net.event("DuelStarted"):FireAllClients({
+		players = {
+			{ userId = player.UserId, name = player.DisplayName },
+			{ userId = 0, name = Config.BOT.Name, isBot = true },
+		},
+		maxRounds = Config.MAX_ROUNDS,
+		roundTime = Config.ROUND_TIME,
+		botMatch = true,
+	})
+	broadcastLeaderboard()
+	Log.info(`Mode latihan: {Util.getDisplayName(player)} vs {Config.BOT.Name}`)
+	machine:startMatch()
+	return true
+end
+
 function DuelService.startMatch(a: Player, b: Player): boolean
 	if isRunning or not machine then
 		return false
 	end
 	isRunning = true
+	botMatch = false
+	botScore = 0
 	matchPlayers = { a, b }
 	score = { [a] = 0, [b] = 0 }
 	records = {}
@@ -841,6 +1034,10 @@ function DuelService.setup()
 	SpawnManager.setLobbySpawn(MapBuilder.getLobbySpawn())
 	SpawnManager.setupGlobalSpawn()
 	CombatService.bind(DuelService)
+	BotService.bind(DuelService)
+	if Config.BOT.Enabled then
+		BotService.setup()
+	end
 	bindRemoteHandlers()
 
 	-- Timer ronde + deteksi transisi state untuk unlock pemain.
@@ -966,7 +1163,7 @@ function DuelService.setup()
 		end
 	end)
 
-	print(`[DuelPoint] Sistem siap. {Config.GAME_NAME} v1.0 · {#Config.WEAPONS} senjata`)
+	Log.info(`Sistem siap. {Config.GAME_NAME} v1.0 · {#Config.WEAPONS} senjata`)
 end
 
 return DuelService

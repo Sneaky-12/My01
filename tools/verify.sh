@@ -33,6 +33,14 @@ else
 fi
 
 echo
+echo "== 4a/5 Test mode senyap (Log) =="
+(cd tools/nodecheck && node test-runner.mjs ../../tests/log_test.luau | tail -3)
+
+echo
+echo "== 4b/5 Validasi file .rbxlx (siap publish tanpa Studio) =="
+python3 tests/publish/validate_rbxlx.py
+
+echo
 echo "== 5/5 Kompilasi bundle hasil build =="
 if [ -d tools/nodecheck/node_modules ]; then
   ( cd tools/nodecheck && node check.mjs ../../dist/DuelPoint_Server.server.luau ../../dist/DuelPoint_Client.client.luau )

@@ -35,6 +35,22 @@ Kemungkinan:
 
 Set `false` bila ingin ronde berlanjut tanpa penalti.
 
+## Mode latihan solo (SPARBOT)
+
+Bila **hanya ada 1 pemain** di server dan `Config.BOT.Enabled = true`, server
+langsung memulai match melawan bot:
+
+- Bot adalah rig R6 server-side bernama **SPARBOT** (tidak memakai Humanoid
+  fisika, digerakkan `PivotTo`).
+- Bot menjaga jarak ideal (±42 stud), strafe, dan hanya menembak bila ada
+  line-of-sight.
+- Damage bot dihitung server; kamu juga bisa melukai bot — damage dihitung
+  `WeaponPhysics` yang sama seperti PvP.
+- Kill bot = poin ronde untukmu; mati oleh bot = poin untuk bot.
+- Bot nonaktifkan dengan `Config.BOT.Enabled = false`.
+
+Pengaturan bot ada di `Config.BOT` (akurasi, damage, jarak ideal, kecepatan).
+
 ## Batas server
 
 Semua aturan di atas berlaku per server Roblox (biasanya maksimal 50 pemain).

@@ -32,6 +32,8 @@ else
 	Net = require(sharedFolder:WaitForChild("Net"))
 end
 
+local Log = require(ReplicatedStorage.DuelPoint.Log)
+
 -- Modul lokal
 local WeaponState = require(script.Parent.WeaponState)
 local Audio = require(script.Parent.Audio)
@@ -49,7 +51,7 @@ local function setCoreGuis()
 		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Health, false)
 	end)
 	if not ok then
-		warn("[DuelPoint] Gagal menonaktifkan CoreGui:", err)
+		Log.warn("Gagal menonaktifkan CoreGui:", err)
 	end
 end
 
@@ -193,4 +195,4 @@ task.spawn(function()
 	end
 end)
 
-print(`[DuelPoint] Client siap · {Config.GAME_NAME} v1.0`)
+Log.info(`Client siap · {Config.GAME_NAME} v1.0`)

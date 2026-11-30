@@ -1,7 +1,7 @@
 --[[
 	DuelPoint — SERVER (single file)
 	File ini dibuat otomatis oleh tools/build.py — jangan edit langsung.
-	Sumber: commit c1614b1 · 24 modul
+	Sumber: commit c8fb2cd · 26 modul
 
 	CARA PAKAI
 	  1. Buka Roblox Studio pada Baseplate baru.
@@ -350,7 +350,36 @@ Config.AUDIO = {
 }
 
 -- ============================================================
--- 11. NETWORK
+-- 11. MODE LATIHAN (BOT)
+-- ============================================================
+-- SoloPractice = true  -> bila hanya ada 1 pemain, SPARBOT muncul sebagai
+-- lawan agar kamu bisa bermain sendirian (mis. di HP Android).
+-- Set false untuk hanya bermain melawan manusia.
+Config.BOT = {
+	Enabled = true,
+	Name = "SPARBOT",
+	MaxHealth = 100,
+	Damage = 14,
+	FireInterval = 0.55, -- detik antar tembakan bot
+	Accuracy = 0.55, -- 0..1 peluang tembakan mengarah tepat
+	ReactionTime = 0.9, -- jeda sebelum bot menembak setelah ronde mulai
+	MoveSpeed = 13,
+	PreferredRange = 42, -- jarak ideal bot dari pemain (stud)
+	StartDelay = 2.0, -- jeda sebelum bot muncul di lobby solo
+}
+
+-- ============================================================
+-- 12. DEBUG & LOGGING
+-- ============================================================
+-- Silent = true  -> semua print/warn DuelPoint dimatikan (mode senyap).
+-- Berguna untuk build "bersih" tanpa jejak log di Output.
+Config.DEBUG = {
+	Silent = false,
+	ShowHitRejections = false, -- log alasan hit ditolak (untuk tuning)
+}
+
+-- ============================================================
+-- 13. NETWORK
 -- ============================================================
 
 Config.NET = {
@@ -561,71 +590,50 @@ return Audio
 
 end
 
-loaders["CameraController"] = function()
--- ==== modul: CameraController (src/client/DuelPoint/CameraController.luau) ====
+loaders["Log"] = function()
+-- ==== modul: Log (src/shared/DuelPoint/Log.luau) ====
 --[[
-	DuelPoint :: CameraController (client)
-	Recoil kamera, shake saat menerima damage, dan efek FOV. Modul ini
-	menulis offset ke workspace.CurrentCamera tanpa mengganggu kontrol
-	PlayerModule (kamera dihitung setelah modul ini via RenderStepped).
+	DuelPoint :: Log
+	Pembungkus tunggal untuk output. Set Config.DEBUG.Silent = true untuk
+	mematikan seluruh log DuelPoint (print & warn).
+
+	Semua modul memakai modul ini, bukan print()/warn() langsung, sehingga
+	"satu saklar" benar-benar mematikan semuanya.
 ]]
 
-local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local CameraController = {}
+local Config = require_module("Config")
 
-local recoil = Vector3.zero -- (pitch, yaw, roll) tersimpan dalam radian
-local shake = 0
-local shakeDecay = 5.5
-local flashUntil = 0
+local Log = {}
 
-local function applyOffsets(dt: number, camera: Camera)
-	if recoil.Magnitude < 1e-4 and shake <= 0 then
+local function silenced(): boolean
+	return Config.DEBUG ~= nil and Config.DEBUG.Silent == true
+end
+
+function Log.info(...: any)
+	if silenced() then
 		return
 	end
-	-- Offset pitch/yaw diterapkan langsung ke CFrame kamera.
-	local pitch = recoil.X
-	local yaw = recoil.Y
-	local roll = recoil.Z
-	if shake > 0 then
-		shake = math.max(0, shake - dt * shakeDecay)
-		local magnitude = shake * 0.01
-		pitch += math.sin(os.clock() * 40) * magnitude * 0.4
-		yaw += math.cos(os.clock() * 33) * magnitude * 0.4
-		roll += math.sin(os.clock() * 27) * magnitude
-	end
-	camera.CFrame = camera.CFrame * CFrame.Angles(pitch, yaw, roll)
+	print("[DuelPoint]", ...)
 end
 
-local function decayRecoil(dt: number)
-	recoil = recoil:Lerp(Vector3.zero, math.min(1, dt * 10))
-	shake = math.max(0, shake - dt * shakeDecay * 0.5)
-end
-
-function CameraController.addRecoil(degrees: number)
-	recoil += Vector3.new(math.rad(degrees) * 0.55, math.rad(degrees) * 0.12, 0)
-end
-
--- Panggil di RenderStepped SETELAH kamera dihitung PlayerModule.
-function CameraController.update(dt: number)
-	local camera = Workspace.CurrentCamera
-	if not camera then
+function Log.warn(...: any)
+	if silenced() then
 		return
 	end
-	applyOffsets(dt, camera)
-	decayRecoil(dt)
+	warn("[DuelPoint]", ...)
 end
 
-function CameraController.addShake(amount: number)
-	shake = math.min(3, shake + amount)
+-- Error kritis tetap ditampilkan kecuali mode senyap aktif.
+function Log.error(...: any)
+	if silenced() then
+		return
+	end
+	warn("[DuelPoint][ERROR]", ...)
 end
 
-function CameraController.ping(color: Color3?)
-	-- Sedikit getar saat menerima damage (tujuan: feedback, bukan gangguan).
-	shake = math.min(3, shake + 0.8)
-end
-
-return CameraController
+return Log
 
 end
 
@@ -1016,6 +1024,690 @@ return Util
 
 end
 
+loaders["Effects"] = function()
+-- ==== modul: Effects (src/server/DuelPoint/Game/Effects.luau) ====
+--[[
+	DuelPoint :: Effects (server)
+	Efek visual "murah" yang perlu dibuat di server adalah part anchored
+	berumur pendek. Efek berat (particle, tracer) dibuat di client agar
+	tidak membanjiri jaringan.
+]]
+
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+
+local Effects = {}
+
+local function makePart(props: { [string]: any }): Part
+	local part = Instance.new("Part")
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	for key, value in props do
+		(part :: any)[key] = value
+	end
+	return part
+end
+
+-- Flash di lokasi kemenangan ronde.
+function Effects.celebration(position: Vector3, color: Color3)
+	local ring = makePart({
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(0.4, 2, 2),
+		CFrame = CFrame.new(position + Vector3.new(0, 1, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+		Color = color,
+		Material = Enum.Material.Neon,
+		Transparency = 0.2,
+	})
+	ring.Parent = Workspace
+
+	local tween = TweenService:Create(ring, TweenInfo.new(1.1, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.4, 26, 26),
+		Transparency = 1,
+	})
+	tween:Play()
+	task.delay(1.2, function()
+		ring:Destroy()
+	end)
+end
+
+-- Efek ledakan kecil untuk kill.
+function Effects.killBurst(position: Vector3, color: Color3)
+	local sphere = makePart({
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.new(2, 2, 2),
+		CFrame = CFrame.new(position),
+		Color = color,
+		Material = Enum.Material.Neon,
+		Transparency = 0.1,
+	})
+	sphere.Parent = Workspace
+
+	TweenService:Create(sphere, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(10, 10, 10),
+		Transparency = 1,
+	}):Play()
+	task.delay(0.5, function()
+		sphere:Destroy()
+	end)
+end
+
+-- Garis lintasan peluru (tracer) yang terlihat oleh server & client.
+function Effects.tracer(from: Vector3, to: Vector3, color: Color3)
+	local distance = (to - from).Magnitude
+	if distance < 1 then
+		return
+	end
+	local tracer = makePart({
+		Size = Vector3.new(0.12, 0.12, distance),
+		CFrame = CFrame.lookAt(from, to) * CFrame.new(0, 0, -distance / 2),
+		Color = color,
+		Material = Enum.Material.Neon,
+		Transparency = 0.15,
+	})
+	tracer.Parent = Workspace
+
+	TweenService:Create(tracer, TweenInfo.new(0.12, Enum.EasingStyle.Linear), {
+		Transparency = 1,
+	}):Play()
+	task.delay(0.15, function()
+		tracer:Destroy()
+	end)
+end
+
+-- Impact debu saat peluru mengenai dinding.
+function Effects.impact(position: Vector3, normal: Vector3)
+	local puff = makePart({
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.new(0.6, 0.6, 0.6),
+		CFrame = CFrame.new(position + normal * 0.2),
+		Color = Color3.fromRGB(210, 205, 195),
+		Material = Enum.Material.SmoothPlastic,
+		Transparency = 0.35,
+	})
+	puff.Parent = Workspace
+	TweenService:Create(puff, TweenInfo.new(0.3), {
+		Size = Vector3.new(2.4, 2.4, 2.4),
+		Transparency = 1,
+	}):Play()
+	task.delay(0.35, function()
+		puff:Destroy()
+	end)
+end
+
+return Effects
+
+end
+
+loaders["BotService"] = function()
+-- ==== modul: BotService (src/server/DuelPoint/Game/BotService.luau) ====
+--[[
+	DuelPoint :: BotService (server) — mode latihan solo
+	Menghadirkan lawan AI ("SPARBOT") agar pemain bisa berduel sendirian,
+	tanpa perlu pemain kedua. Cocok untuk main di HP Android.
+
+	Cara kerja:
+	- Rig R6 sederhana (part anchored) yang digerakkan dengan PivotTo.
+	- Bot bergerak menjaga jarak & strafe, menembak dengan line-of-sight.
+	- Semua damage dihitung server (bot -> pemain, pemain -> bot).
+	- Bot hidup mati per ronde; skor bot disimpan di DuelService.
+
+	Bot TIDAK memakai raycast client, jadi tidak bisa dimanfaatkan untuk
+	menipu server.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local Config = require_module("Config")
+local Log = require_module("Log")
+local Net = require_module("Net")
+local Util = require_module("Util")
+
+local Effects = require_module("Effects")
+
+local BotService = {}
+
+local BOT_NAME = "SPARBOT"
+local BOT_ROOT_NAME = "DuelPointBot"
+
+local model: Model? = nil
+local humanoid: Humanoid? = nil
+local root: BasePart? = nil
+local head: BasePart? = nil
+local healthBar: TextLabel? = nil
+
+local state = {
+	alive = false,
+	frozen = true,
+	active = false,
+	target = nil :: Player?,
+	lastShotAt = 0,
+	nextThinkAt = 0,
+	strafeDir = 1,
+	strafeFlipAt = 0,
+	spawnedAt = 0,
+}
+
+local duelService: any = nil
+
+-- ============================================================
+-- RIG
+-- ============================================================
+
+local function makePart(parent: Instance, name: string, size: Vector3, color: Color3, transparency: number?): Part
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Size = size
+	part.Anchored = true -- digerakkan lewat PivotTo, bukan fisika
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = true
+	part.Massless = true
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.Color = color
+	part.Material = Enum.Material.SmoothPlastic
+	part.Transparency = transparency or 0
+	part.Parent = parent
+	return part
+end
+
+local function buildHealthBar(targetHead: BasePart)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "BotHealth"
+	billboard.Size = UDim2.new(0, 90, 0, 34)
+	billboard.StudsOffset = Vector3.new(0, 1.8, 0)
+	billboard.AlwaysOnTop = true
+	billboard.ResetOnSpawn = false
+	billboard.Parent = targetHead
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "Name"
+	nameLabel.Size = UDim2.new(1, 0, 0, 16)
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextSize = 11
+	nameLabel.TextColor3 = Config.COLORS.Danger
+	nameLabel.Text = BOT_NAME
+	nameLabel.Parent = billboard
+
+	local barBg = Instance.new("Frame")
+	barBg.Name = "BarBg"
+	barBg.Position = UDim2.new(0, 0, 0, 18)
+	barBg.Size = UDim2.new(1, 0, 0, 6)
+	barBg.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+	barBg.BorderSizePixel = 0
+	barBg.Parent = billboard
+	local bgCorner = Instance.new("UICorner")
+	bgCorner.CornerRadius = UDim.new(1, 0)
+	bgCorner.Parent = barBg
+
+	local fill = Instance.new("Frame")
+	fill.Name = "Fill"
+	fill.Size = UDim2.new(1, 0, 1, 0)
+	fill.BackgroundColor3 = Config.COLORS.Danger
+	fill.BorderSizePixel = 0
+	fill.Parent = barBg
+	local fillCorner = Instance.new("UICorner")
+	fillCorner.CornerRadius = UDim.new(1, 0)
+	fillCorner.Parent = barBg
+
+	healthBar = nameLabel -- placeholder; fill dicari lewat nama di update
+	return billboard
+end
+
+local function updateHealthBar(health: number, maxHealth: number)
+	if not model then
+		return
+	end
+	local billboard = head and head:FindFirstChild("BotHealth")
+	if not billboard then
+		return
+	end
+	local barBg = billboard:FindFirstChild("BarBg")
+	local fill = barBg and barBg:FindFirstChild("Fill") :: Frame?
+	if fill then
+		local ratio = math.clamp(health / math.max(1, maxHealth), 0, 1)
+		fill.Size = UDim2.new(ratio, 0, 1, 0)
+		fill.BackgroundColor3 = if ratio > 0.5 then Config.COLORS.Danger else Config.COLORS.Accent
+	end
+end
+
+function BotService.getModel(): Model?
+	return model
+end
+
+function BotService.isAlive(): boolean
+	return state.alive and humanoid ~= nil and humanoid.Health > 0
+end
+
+function BotService.isActive(): boolean
+	return state.active and BotService.isAlive() and not state.frozen
+end
+
+-- ============================================================
+-- SPAWN / DESPAWN
+-- ============================================================
+
+local function destroyModel()
+	if model then
+		model:Destroy()
+	end
+	model = nil
+	humanoid = nil
+	root = nil
+	head = nil
+	healthBar = nil
+end
+
+function BotService.spawn(cframe: CFrame)
+	destroyModel()
+
+	local bot = Instance.new("Model")
+	bot.Name = BOT_ROOT_NAME
+	bot.Parent = Workspace
+
+	local botRoot = makePart(bot, "HumanoidRootPart", Vector3.new(2, 2, 1), Color3.new(1, 1, 1), 1)
+	botRoot.CanQuery = false
+
+	local torso = makePart(bot, "Torso", Vector3.new(2, 2, 1), Color3.fromRGB(48, 52, 64))
+	local botHead = makePart(bot, "Head", Vector3.new(1.5, 1.5, 1.5), Color3.fromRGB(58, 62, 76))
+	makePart(bot, "LeftArm", Vector3.new(1, 2, 1), Color3.fromRGB(44, 48, 58))
+	makePart(bot, "RightArm", Vector3.new(1, 2, 1), Color3.fromRGB(44, 48, 58))
+	makePart(bot, "LeftLeg", Vector3.new(1, 2, 1), Color3.fromRGB(36, 40, 50))
+	makePart(bot, "RightLeg", Vector3.new(1, 2, 1), Color3.fromRGB(36, 40, 50))
+
+	-- Visor neon khas bot
+	local visor = makePart(bot, "Visor", Vector3.new(1.35, 0.32, 0.12), Config.COLORS.Danger, 0)
+	visor.Material = Enum.Material.Neon
+	visor.CFrame = CFrame.new(0, 0.2, -0.72)
+
+	bot.PrimaryPart = botRoot
+	bot:PivotTo(cframe)
+
+	local humanoidObj = Instance.new("Humanoid")
+	humanoidObj.RigType = Enum.HumanoidRigType.R6
+	humanoidObj.MaxHealth = Config.BOT.MaxHealth
+	humanoidObj.Health = Config.BOT.MaxHealth
+	humanoidObj.WalkSpeed = 0
+	humanoidObj.JumpPower = 0
+	humanoidObj.DisplayName = BOT_NAME
+	humanoidObj.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	humanoidObj.Parent = bot
+
+	-- Posisikan tiap part relatif ke root (pivot model = root).
+	local pivot = botRoot.CFrame
+	torso.CFrame = pivot
+	botHead.CFrame = pivot * CFrame.new(0, 1.75, 0)
+	local leftArm = bot:FindFirstChild("LeftArm") :: BasePart
+	local rightArm = bot:FindFirstChild("RightArm") :: BasePart
+	local leftLeg = bot:FindFirstChild("LeftLeg") :: BasePart
+	local rightLeg = bot:FindFirstChild("RightLeg") :: BasePart
+	leftArm.CFrame = pivot * CFrame.new(-1.5, 0, 0)
+	rightArm.CFrame = pivot * CFrame.new(1.5, 0, 0)
+	leftLeg.CFrame = pivot * CFrame.new(-0.5, -2, 0)
+	rightLeg.CFrame = pivot * CFrame.new(0.5, -2, 0)
+	visor.CFrame = botHead.CFrame * CFrame.new(0, 0.1, -0.72)
+
+	buildHealthBar(botHead)
+
+	model = bot
+	humanoid = humanoidObj
+	root = botRoot
+	head = botHead
+	state.alive = true
+	state.frozen = true
+	state.active = false
+	state.lastShotAt = 0
+	state.spawnedAt = os.clock()
+	state.strafeDir = if math.random(0, 1) == 0 then -1 else 1
+	state.strafeFlipAt = os.clock() + math.random(10, 25) / 10
+
+	humanoidObj.Died:Connect(function()
+		BotService.onDied()
+	end)
+	humanoidObj.HealthChanged:Connect(function(health)
+		updateHealthBar(health, humanoidObj.MaxHealth)
+	end)
+
+	Log.info("SPARBOT muncul di arena.")
+end
+
+function BotService.despawn()
+	destroyModel()
+	state.alive = false
+	state.active = false
+	state.frozen = true
+end
+
+function BotService.setFrozen(frozen: boolean)
+	state.frozen = frozen
+	if frozen and humanoid then
+		humanoid.WalkSpeed = 0
+	end
+end
+
+function BotService.setActive(active: boolean)
+	state.active = active
+	if active and humanoid then
+		humanoid.WalkSpeed = Config.BOT.MoveSpeed
+		state.spawnedAt = os.clock()
+	end
+end
+
+function BotService.setTarget(player: Player?)
+	state.target = player
+end
+
+-- Damage diterima bot. HANYA boleh dipanggil server (DuelService) setelah
+-- hit dari pemain divalidasi CombatService.
+function BotService.applyDamage(amount: number)
+	if not humanoid or not BotService.isAlive() then
+		return
+	end
+	humanoid:TakeDamage(math.max(1, math.floor(amount)))
+	updateHealthBar(humanoid.Health, humanoid.MaxHealth)
+end
+
+-- ============================================================
+-- KEMATIAN
+-- ============================================================
+
+function BotService.onDied()
+	state.alive = false
+	state.active = false
+	if root then
+		Effects.killBurst(root.Position, Config.COLORS.Accent)
+	end
+	if model then
+		-- Sembunyikan mayat bot.
+		for _, part in model:GetDescendants() do
+			if part:IsA("BasePart") then
+				part.CanQuery = false
+			end
+		end
+		local botHead = head
+		if botHead then
+			local billboard = botHead:FindFirstChild("BotHealth")
+			if billboard then
+				billboard:Destroy()
+			end
+		end
+		task.delay(0.4, function()
+			if model then
+				model:Destroy()
+				model = nil
+				humanoid = nil
+			end
+		end)
+	end
+	if duelService then
+		duelService.handleBotDeath()
+	end
+end
+
+-- ============================================================
+-- AI
+-- ============================================================
+
+local function getTargetCharacter(): (Model?, Humanoid?, BasePart?)
+	if not state.target then
+		return nil, nil, nil
+	end
+	return Util.getCharacterParts(state.target)
+end
+
+local function inArena(position: Vector3): boolean
+	local half = Config.ARENA.Size.X / 2 - Config.ARENA.PlayAreaMargin
+	return math.abs(position.X) < half and math.abs(position.Z) < half
+end
+
+local function hasLineOfSight(from: Vector3, to: Vector3): boolean
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { model, state.target and state.target.Character or nil }
+	params.IgnoreWater = true
+	local result = Workspace:Raycast(from, to - from, params)
+	return result == nil
+end
+
+local function tryShoot(targetRoot: BasePart)
+	if not root or not head then
+		return
+	end
+	local now = os.clock()
+	local interval = Config.BOT.FireInterval
+	if now - state.lastShotAt < interval then
+		return
+	end
+	if now - state.spawnedAt < Config.BOT.ReactionTime then
+		return
+	end
+	state.lastShotAt = now
+
+	-- Akurasi: makin dekat, makin tepat.
+	local botPos = head.Position
+	local targetPos = targetRoot.Position
+	local distance = (targetPos - botPos).Magnitude
+	local accuracy = Config.BOT.Accuracy
+	if distance < 25 then
+		accuracy = math.min(0.95, accuracy + 0.2)
+	elseif distance > 70 then
+		accuracy = math.max(0.15, accuracy - 0.25)
+	end
+
+	local direction = (targetPos - botPos).Unit
+	local missChance = 1 - accuracy
+	if math.random() < missChance then
+		-- Meleset dengan sengaja: geser arah beberapa derajat.
+		direction = Util.spreadDirection(direction, 4 + math.random() * 6, Util.random())
+	end
+
+	-- Efek tembakan terlihat oleh pemain (posisi bot dikirim langsung).
+	local shooter = state.target
+	if shooter then
+		Net.event("ShotFired"):FireClient(shooter, {
+			userId = 0,
+			weaponId = "bot",
+			fromPosition = botPos,
+		})
+	end
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { model }
+	params.IgnoreWater = true
+	local result = Workspace:Raycast(botPos, direction * 260, params)
+	local hitPos = result and result.Position or (botPos + direction * 260)
+
+	Effects.tracer(botPos, hitPos, Config.COLORS.Danger)
+	if result and result.Instance and result.Instance:IsDescendantOf(targetRoot.Parent :: Instance) then
+		-- Kena pemain.
+		local character = state.target.Character
+		local playerHumanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if playerHumanoid and playerHumanoid.Health > 0 then
+			local damage = Config.BOT.Damage
+			playerHumanoid:TakeDamage(damage)
+			Net.event("DamageFeedback"):FireClient(state.target, {
+				amount = damage,
+				distance = distance,
+				weaponId = "bot",
+				bodyPart = result.Instance.Name,
+				killed = playerHumanoid.Health <= 0,
+				headshot = result.Instance.Name == "Head",
+				shooterName = BOT_NAME,
+				fromPosition = botPos,
+			})
+			if playerHumanoid.Health <= 0 and duelService then
+				duelService.handleBotKillPlayer()
+			end
+		end
+	elseif result then
+		Effects.impact(result.Position, result.Normal)
+	end
+end
+
+local function moveBot(dt: number, targetRoot: BasePart)
+	if not model or not root then
+		return
+	end
+	local botPos = root.Position
+	local targetPos = targetRoot.Position
+	local flatDirection = Vector3.new(targetPos.X - botPos.X, 0, targetPos.Z - botPos.Z)
+	local distance = flatDirection.Magnitude
+	if distance < 0.5 then
+		return
+	end
+	local forward = flatDirection.Unit
+
+	-- Jaga jarak ideal: mendekat bila terlalu jauh, menjauh bila terlalu dekat.
+	local ideal = Config.BOT.PreferredRange
+	local radial = 0
+	if distance > ideal + 6 then
+		radial = 1
+	elseif distance < ideal - 6 then
+		radial = -0.7
+	end
+
+	local strafe = Vector3.new(forward.Z, 0, -forward.X) * state.strafeDir
+	if os.clock() > state.strafeFlipAt then
+		state.strafeDir = -state.strafeDir
+		state.strafeFlipAt = os.clock() + math.random(10, 26) / 10
+	end
+
+	local move = (forward * radial + strafe * 0.55)
+	if move.Magnitude > 0.01 then
+		move = move.Unit * Config.BOT.MoveSpeed * dt
+	end
+
+	local nextPos = botPos + move
+	nextPos = Vector3.new(
+		math.clamp(nextPos.X, -Config.ARENA.Size.X / 2 + 6, Config.ARENA.Size.X / 2 - 6),
+		4,
+		math.clamp(nextPos.Z, -Config.ARENA.Size.Z / 2 + 6, Config.ARENA.Size.Z / 2 - 6)
+	)
+
+	-- Jangan menembus cover: bila jarak dekat & pandangan terhalang, geser samping.
+	if not inArena(nextPos) then
+		nextPos = botPos
+	end
+
+	local lookAt = Vector3.new(targetPos.X, nextPos.Y, targetPos.Z)
+	model:PivotTo(CFrame.lookAt(nextPos, lookAt))
+end
+
+-- ============================================================
+-- LOOP
+-- ============================================================
+
+function BotService.bind(service: any)
+	duelService = service
+end
+
+function BotService.setup()
+	task.spawn(function()
+		while true do
+			local dt = task.wait(0.06)
+			if state.active and not state.frozen and BotService.isAlive() and state.target then
+				local character, playerHumanoid, playerRoot = getTargetCharacter()
+				if character and playerHumanoid and playerRoot and playerHumanoid.Health > 0 then
+					moveBot(dt, playerRoot)
+					if root and head then
+						local canSee = hasLineOfSight(head.Position, playerRoot.Position)
+						if canSee then
+							tryShoot(playerRoot)
+						end
+					end
+				end
+			end
+		end
+	end)
+	Log.info("BotService aktif (mode latihan solo).")
+end
+
+function BotService.cleanup()
+	BotService.despawn()
+	state.target = nil
+end
+
+return BotService
+
+end
+
+loaders["CameraController"] = function()
+-- ==== modul: CameraController (src/client/DuelPoint/CameraController.luau) ====
+--[[
+	DuelPoint :: CameraController (client)
+	Recoil kamera, shake saat menerima damage, dan efek FOV. Modul ini
+	menulis offset ke workspace.CurrentCamera tanpa mengganggu kontrol
+	PlayerModule (kamera dihitung setelah modul ini via RenderStepped).
+]]
+
+local Workspace = game:GetService("Workspace")
+
+local CameraController = {}
+
+local recoil = Vector3.zero -- (pitch, yaw, roll) tersimpan dalam radian
+local shake = 0
+local shakeDecay = 5.5
+local flashUntil = 0
+
+local function applyOffsets(dt: number, camera: Camera)
+	if recoil.Magnitude < 1e-4 and shake <= 0 then
+		return
+	end
+	-- Offset pitch/yaw diterapkan langsung ke CFrame kamera.
+	local pitch = recoil.X
+	local yaw = recoil.Y
+	local roll = recoil.Z
+	if shake > 0 then
+		shake = math.max(0, shake - dt * shakeDecay)
+		local magnitude = shake * 0.01
+		pitch += math.sin(os.clock() * 40) * magnitude * 0.4
+		yaw += math.cos(os.clock() * 33) * magnitude * 0.4
+		roll += math.sin(os.clock() * 27) * magnitude
+	end
+	camera.CFrame = camera.CFrame * CFrame.Angles(pitch, yaw, roll)
+end
+
+local function decayRecoil(dt: number)
+	recoil = recoil:Lerp(Vector3.zero, math.min(1, dt * 10))
+	shake = math.max(0, shake - dt * shakeDecay * 0.5)
+end
+
+function CameraController.addRecoil(degrees: number)
+	recoil += Vector3.new(math.rad(degrees) * 0.55, math.rad(degrees) * 0.12, 0)
+end
+
+-- Panggil di RenderStepped SETELAH kamera dihitung PlayerModule.
+function CameraController.update(dt: number)
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	applyOffsets(dt, camera)
+	decayRecoil(dt)
+end
+
+function CameraController.addShake(amount: number)
+	shake = math.min(3, shake + amount)
+end
+
+function CameraController.ping(color: Color3?)
+	-- Sedikit getar saat menerima damage (tujuan: feedback, bukan gangguan).
+	shake = math.min(3, shake + 0.8)
+end
+
+return CameraController
+
+end
+
 loaders["WeaponPhysics"] = function()
 -- ==== modul: WeaponPhysics (src/shared/DuelPoint/WeaponPhysics.luau) ====
 --[[
@@ -1181,6 +1873,7 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require_module("Config")
+local Log = require_module("Log")
 
 local STORE_NAME = "DuelPoint_Profiles_v1"
 
@@ -1224,7 +1917,7 @@ function ProfileStore.init()
 		enabled = true
 	else
 		enabled = false
-		warn("[DuelPoint] DataStore tidak tersedia, progres hanya disimpan di memori sesi ini.", result)
+		Log.warn("DataStore tidak tersedia, progres hanya disimpan di memori sesi ini.", result)
 	end
 end
 
@@ -1269,7 +1962,7 @@ function ProfileStore.load(player: Player): Profile
 		if ok and result ~= nil then
 			profile = sanitize(result)
 		elseif not ok then
-			warn(`[DuelPoint] Gagal memuat profil {player.Name}: {result}`)
+			Log.warn(`Gagal memuat profil {player.Name}: {result}`)
 		end
 	end
 	profiles[player.UserId] = profile
@@ -1320,7 +2013,7 @@ function ProfileStore.save(player: Player)
 			(store :: DataStore):SetAsync(keyFor(player), profile)
 		end)
 		if not ok then
-			warn(`[DuelPoint] Gagal menyimpan profil {player.Name}: {err}`)
+			Log.warn(`Gagal menyimpan profil {player.Name}: {err}`)
 		else
 			dirty[player.UserId] = false
 		end
@@ -1361,7 +2054,7 @@ function ProfileStore.startAutoSave()
 	end)
 
 	if RunService:IsStudio() then
-		print("[DuelPoint] Studio terdeteksi, profil memakai penyimpanan memori bila API Services mati.")
+		Log.info("Studio terdeteksi, profil memakai penyimpanan memori bila API Services mati.")
 	end
 end
 
@@ -1619,6 +2312,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require_module("Config")
 local Net = require_module("Net")
 local WeaponPhysics = require_module("WeaponPhysics")
+local Log = require_module("Log")
 
 local Loadout = require_module("Loadout")
 local ProfileStore = require_module("ProfileStore")
@@ -1806,6 +2500,14 @@ function CombatService.reportHit(player: Player, targetPart: Instance?, hitPosit
 	if not activeDuel or not activeDuel.isCombatActive() then
 		return
 	end
+
+	-- Mode latihan: target adalah model bot.
+	local botModel = activeDuel.getBotModel and activeDuel.getBotModel()
+	if botModel and targetPart and targetPart:IsDescendantOf(botModel) then
+		CombatService.reportBotHit(player, targetPart, hitPosition)
+		return
+	end
+
 	local target = activeDuel.getOpponent(player)
 	if not target or not targetPart then
 		return
@@ -1848,7 +2550,7 @@ function CombatService.reportHit(player: Player, targetPart: Instance?, hitPosit
 	local valid, reason = WeaponPhysics.validateHit(def, origin, look, hitPos)
 	if not valid then
 		if Config.HUD.ShowDebug then
-			warn(`[DuelPoint] Hit ditolak dari {player.Name}: {reason}`)
+			Log.warn(`Hit ditolak dari {player.Name}: {reason}`)
 		end
 		return
 	end
@@ -1887,6 +2589,45 @@ function CombatService.reportHit(player: Player, targetPart: Instance?, hitPosit
 
 	if killed then
 		activeDuel.handleKill(player, target, def.Id)
+	end
+end
+
+-- Validasi hit terhadap bot (tetap server-authoritative).
+function CombatService.reportBotHit(player: Player, targetPart: Instance, hitPosition: Vector3?)
+	local loadout = Loadout.get(player)
+	local myCharacter = player.Character
+	local myRoot = myCharacter and myCharacter:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not loadout or not myRoot then
+		return
+	end
+	local def = Loadout.getWeaponDef(loadout)
+	local s = getState(player)
+	local t = now()
+	if t - s.lastShotAt > 1 / math.max(1, def.FireRate) + 0.35 then
+		return
+	end
+	local botPosition = (targetPart :: BasePart).Position
+	local hitPos = hitPosition or botPosition
+	local origin = myRoot.Position
+	local look = (myCharacter :: Model):GetPivot().LookVector
+
+	local valid = WeaponPhysics.validateHit(def, origin, look, hitPos)
+	if not valid then
+		return
+	end
+
+	local partKey = targetPart.Name
+	local lastHit = s.lastHitAt[partKey] or 0
+	local window = if (def.Pellets or 1) > 1 then 0.02 else 0.06
+	if t - lastHit < window then
+		return
+	end
+	s.lastHitAt[partKey] = t
+
+	local distance = (hitPos - origin).Magnitude
+	local damage = WeaponPhysics.computeHitDamage(def, distance, targetPart.Name)
+	if activeDuel and activeDuel.onBotDamaged then
+		activeDuel.onBotDamaged(damage, targetPart.Name)
 	end
 end
 
@@ -2695,125 +3436,6 @@ return SpawnManager
 
 end
 
-loaders["Effects"] = function()
--- ==== modul: Effects (src/server/DuelPoint/Game/Effects.luau) ====
---[[
-	DuelPoint :: Effects (server)
-	Efek visual "murah" yang perlu dibuat di server adalah part anchored
-	berumur pendek. Efek berat (particle, tracer) dibuat di client agar
-	tidak membanjiri jaringan.
-]]
-
-local Workspace = game:GetService("Workspace")
-local TweenService = game:GetService("TweenService")
-
-local Effects = {}
-
-local function makePart(props: { [string]: any }): Part
-	local part = Instance.new("Part")
-	part.Anchored = true
-	part.CanCollide = false
-	part.CanQuery = false
-	part.CanTouch = false
-	part.CastShadow = false
-	part.TopSurface = Enum.SurfaceType.Smooth
-	part.BottomSurface = Enum.SurfaceType.Smooth
-	for key, value in props do
-		(part :: any)[key] = value
-	end
-	return part
-end
-
--- Flash di lokasi kemenangan ronde.
-function Effects.celebration(position: Vector3, color: Color3)
-	local ring = makePart({
-		Shape = Enum.PartType.Cylinder,
-		Size = Vector3.new(0.4, 2, 2),
-		CFrame = CFrame.new(position + Vector3.new(0, 1, 0)) * CFrame.Angles(0, 0, math.rad(90)),
-		Color = color,
-		Material = Enum.Material.Neon,
-		Transparency = 0.2,
-	})
-	ring.Parent = Workspace
-
-	local tween = TweenService:Create(ring, TweenInfo.new(1.1, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out), {
-		Size = Vector3.new(0.4, 26, 26),
-		Transparency = 1,
-	})
-	tween:Play()
-	task.delay(1.2, function()
-		ring:Destroy()
-	end)
-end
-
--- Efek ledakan kecil untuk kill.
-function Effects.killBurst(position: Vector3, color: Color3)
-	local sphere = makePart({
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.new(2, 2, 2),
-		CFrame = CFrame.new(position),
-		Color = color,
-		Material = Enum.Material.Neon,
-		Transparency = 0.1,
-	})
-	sphere.Parent = Workspace
-
-	TweenService:Create(sphere, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Size = Vector3.new(10, 10, 10),
-		Transparency = 1,
-	}):Play()
-	task.delay(0.5, function()
-		sphere:Destroy()
-	end)
-end
-
--- Garis lintasan peluru (tracer) yang terlihat oleh server & client.
-function Effects.tracer(from: Vector3, to: Vector3, color: Color3)
-	local distance = (to - from).Magnitude
-	if distance < 1 then
-		return
-	end
-	local tracer = makePart({
-		Size = Vector3.new(0.12, 0.12, distance),
-		CFrame = CFrame.lookAt(from, to) * CFrame.new(0, 0, -distance / 2),
-		Color = color,
-		Material = Enum.Material.Neon,
-		Transparency = 0.15,
-	})
-	tracer.Parent = Workspace
-
-	TweenService:Create(tracer, TweenInfo.new(0.12, Enum.EasingStyle.Linear), {
-		Transparency = 1,
-	}):Play()
-	task.delay(0.15, function()
-		tracer:Destroy()
-	end)
-end
-
--- Impact debu saat peluru mengenai dinding.
-function Effects.impact(position: Vector3, normal: Vector3)
-	local puff = makePart({
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.new(0.6, 0.6, 0.6),
-		CFrame = CFrame.new(position + normal * 0.2),
-		Color = Color3.fromRGB(210, 205, 195),
-		Material = Enum.Material.SmoothPlastic,
-		Transparency = 0.35,
-	})
-	puff.Parent = Workspace
-	TweenService:Create(puff, TweenInfo.new(0.3), {
-		Size = Vector3.new(2.4, 2.4, 2.4),
-		Transparency = 1,
-	}):Play()
-	task.delay(0.35, function()
-		puff:Destroy()
-	end)
-end
-
-return Effects
-
-end
-
 loaders["RateLimiter"] = function()
 -- ==== modul: RateLimiter (src/server/DuelPoint/RateLimiter.luau) ====
 --[[
@@ -2899,6 +3521,7 @@ local RunService = game:GetService("RunService")
 local Config = require_module("Config")
 local Net = require_module("Net")
 local Util = require_module("Util")
+local Log = require_module("Log")
 
 local Loadout = require_module("Loadout")
 local ProfileStore = require_module("ProfileStore")
@@ -2908,6 +3531,7 @@ local RoundMachine = require_module("RoundMachine")
 local SpawnManager = require_module("SpawnManager")
 local Effects = require_module("Effects")
 local RateLimiter = require_module("RateLimiter")
+local BotService = require_module("BotService")
 
 export type DuelRecord = {
 	player: Player,
@@ -2927,6 +3551,8 @@ local machine: any = nil
 local isRunning = false
 local isFinalizing = false
 local spectators: { [Player]: boolean } = {}
+local botMatch = false
+local botScore = 0
 local rng = Random.new()
 local sendingSnapshot = false
 
@@ -2965,6 +3591,20 @@ local function broadcastState()
 		if loadout then
 			payload.loadouts[tostring(player.UserId)] = Loadout.toClient(loadout)
 		end
+	end
+	if botMatch then
+		table.insert(payload.players, {
+			userId = 0,
+			name = Config.BOT.Name,
+			index = 2,
+			kills = 0,
+			deaths = 0,
+			streak = 0,
+			alive = BotService.isAlive(),
+			isBot = true,
+		})
+		payload.scores["0"] = botScore
+		payload.botMatch = true
 	end
 	Net.event("StateChanged"):FireAllClients(payload)
 end
@@ -3036,8 +3676,8 @@ local function isSpectator(player: Player): boolean
 end
 
 local function getPlayerByUserIdString(id: string?): Player?
-	if not id then
-		return nil
+	if not id or id == "0" then
+		return nil -- "0" = bot
 	end
 	for _, player in matchPlayers do
 		if tostring(player.UserId) == id then
@@ -3126,6 +3766,17 @@ local function beginRound(round: number)
 			end
 		end
 	end
+	if botMatch then
+		local botSpawn = SpawnManager.getDuelSpawn(2)
+		BotService.spawn(botSpawn)
+		BotService.setFrozen(true)
+		BotService.setActive(false)
+		for _, player in matchPlayers do
+			BotService.setTarget(player)
+			break
+		end
+		SpawnManager.spawnEffect(botSpawn, Config.COLORS.Danger)
+	end
 	bannerAll(`RONDE {round}`, "BERSIAP", Config.FREEZE_TIME, Config.COLORS.Accent)
 	broadcastState()
 end
@@ -3142,6 +3793,10 @@ local function releasePlayersForCombat()
 				Net.event("LoadoutChanged"):FireClient(player, Loadout.toClient(loadout), { type = "roundLive" })
 			end
 		end
+	end
+	if botMatch then
+		BotService.setFrozen(false)
+		BotService.setActive(true)
 	end
 	bannerAll("MULAI!", nil, 0.8, Config.COLORS.Success)
 	broadcastState()
@@ -3199,6 +3854,23 @@ local function endRound(winnerPlayer: Player?, reason: string)
 end
 
 local function onRoundEnd(round: number, winnerKey: string?, reason: string)
+	if winnerKey == "0" and botMatch then
+		-- Bot memenangkan ronde.
+		botScore += 1
+		for _, player in matchPlayers do
+			local loadout = Loadout.get(player)
+			if loadout then
+				Loadout.addCash(loadout, Config.ECONOMY.RoundLoseReward)
+				Net.event("LoadoutChanged"):FireClient(player, Loadout.toClient(loadout), {
+					type = "reward",
+					amount = Config.ECONOMY.RoundLoseReward,
+				})
+			end
+		end
+		bannerAll(`${Config.BOT.Name} MENANG`, `Ronde {machine.round} · {reason}`, Config.ROUND_END_BANNER, Config.COLORS.Danger)
+		broadcastState()
+		return
+	end
 	endRound(getPlayerByUserIdString(winnerKey), reason or "Ronde selesai")
 end
 
@@ -3226,6 +3898,19 @@ local function finalizeMatch()
 			tie = true
 		end
 	end
+	if botMatch then
+		-- Bandingkan skor pemain vs skor bot.
+		local playerScore = 0
+		for _, player in matchPlayers do
+			playerScore = score[player] or 0
+		end
+		if botScore > playerScore then
+			winner = nil
+			tie = false
+		elseif botScore == playerScore then
+			tie = true
+		end
+	end
 
 	local summary = {}
 	for _, player in matchPlayers do
@@ -3245,7 +3930,7 @@ local function finalizeMatch()
 		return a.score > b.score
 	end)
 
-	local winnerName = (winner and not tie) and Util.getDisplayName(winner) or "Tidak ada"
+	local winnerName = (winner and not tie) and Util.getDisplayName(winner) or (tie and "Tidak ada" or Config.BOT.Name)
 	Net.event("DuelEnded"):FireAllClients({
 		winnerUserId = winner and winner.UserId or nil,
 		winnerName = winnerName,
@@ -3257,6 +3942,10 @@ local function finalizeMatch()
 	for _, player in matchPlayers do
 		local record = records[player]
 		local won = (not tie) and player == winner
+		if botMatch then
+			-- Melawan bot: menang hanya bila skor pemain > skor bot.
+			won = (score[player] or 0) > botScore
+		end
 		local loadout = Loadout.get(player)
 		local profile = ProfileStore.addMatch(
 			player,
@@ -3287,6 +3976,9 @@ local function finalizeMatch()
 		end
 		-- Pemain yang sudah keluar sudah disimpan di handlePlayerRemoving.
 
+		BotService.cleanup()
+		botMatch = false
+		botScore = 0
 		matchPlayers = {}
 		isRunning = false
 		isFinalizing = false
@@ -3304,7 +3996,7 @@ end
 -- ============================================================
 
 function DuelService.handleKill(killer: Player, victim: Player, weaponId: string)
-	if not machine or machine.state ~= "Active" then
+	if not machine or machine.state ~= "Active" or botMatch then
 		return
 	end
 	local killerRecord = records[killer]
@@ -3329,6 +4021,55 @@ function DuelService.handleKill(killer: Player, victim: Player, weaponId: string
 	machine:finishRound(tostring(killer.UserId), `Dikalahkan {Util.getDisplayName(killer)}`)
 end
 
+-- Dipanggil BotService saat bot mati.
+function DuelService.handleBotDeath()
+	if not machine or machine.state ~= "Active" then
+		return
+	end
+	local player = matchPlayers[1]
+	if not player then
+		return
+	end
+	local record = records[player]
+	if record then
+		record.kills += 1
+	end
+	local loadout = Loadout.get(player)
+	if loadout then
+		Loadout.addCash(loadout, Config.ECONOMY.KillReward)
+		Net.event("LoadoutChanged"):FireClient(player, Loadout.toClient(loadout), {
+			type = "reward",
+			amount = Config.ECONOMY.KillReward,
+		})
+	end
+	machine:finishRound(tostring(player.UserId), `{Config.BOT.Name} hancur`)
+end
+
+-- Dipanggil BotService saat pemain mati oleh bot.
+function DuelService.handleBotKillPlayer()
+	if not machine or machine.state ~= "Active" then
+		return
+	end
+	machine:finishRound("0", "Kamu dikalahkan SPARBOT")
+end
+
+-- Busur kecil: bot menerima damage dari reportHit pemain (lihat CombatService).
+function DuelService.onBotDamaged(amount: number, partName: string)
+	local player = matchPlayers[1]
+	if player then
+		local record = records[player]
+		if record then
+			record.damageDealt += amount
+		end
+		Net.event("HitConfirm"):FireClient(player, {
+			kind = (BotService.isAlive() and "normal") or "kill",
+			damage = amount,
+			headshot = partName == "Head",
+		})
+	end
+	BotService.applyDamage(amount)
+end
+
 function DuelService.recordDamage(player: Player, amount: number)
 	local record = records[player]
 	if record then
@@ -3351,6 +4092,18 @@ function DuelService.getRecordSnapshot(player: Player)
 end
 
 local function handlePlayerRemoving(player: Player)
+	if botMatch and records[player] and machine then
+		records[player] = nil
+		spectators[player] = nil
+		ProfileStore.release(player)
+		BotService.cleanup()
+		task.delay(0.2, function()
+			if machine then
+				machine:finishMatch(nil)
+			end
+		end)
+		return
+	end
 	local wasDuelist = records[player] ~= nil
 	local snapshot = DuelService.getRecordSnapshot(player)
 	local loadout = Loadout.get(player)
@@ -3583,6 +4336,10 @@ function DuelService.isCombatActive(): boolean
 	return machine ~= nil and machine:isCombatActive()
 end
 
+function DuelService.getBotModel(): Model?
+	return BotService.getModel()
+end
+
 function DuelService.getOpponent(player: Player): Player?
 	for _, other in matchPlayers do
 		if other ~= player then
@@ -3620,6 +4377,10 @@ function checkAutoStart()
 			table.insert(candidates, player)
 		end
 	end
+	if #candidates == 1 and Config.BOT.Enabled then
+		DuelService.startSoloMatch(candidates[1])
+		return
+	end
 	if #candidates < 2 then
 		return
 	end
@@ -3629,11 +4390,65 @@ function checkAutoStart()
 	DuelService.startMatch(candidates[1], candidates[2])
 end
 
+-- Mulai match latihan melawan SPARBOT (1 pemain).
+function DuelService.startSoloMatch(player: Player): boolean
+	if isRunning or not machine then
+		return false
+	end
+	isRunning = true
+	botMatch = true
+	botScore = 0
+	matchPlayers = { player }
+	score = { [player] = 0 }
+	records = {}
+
+	records[player] = {
+		player = player,
+		index = 1,
+		kills = 0,
+		deaths = 0,
+		damageDealt = 0,
+		streak = 0,
+	}
+	spectators[player] = nil
+	local profile = ProfileStore.get(player)
+	Loadout.create(player, Loadout.computeStartCash(profile and profile.rating or 0))
+	CombatService.setupPlayer(player)
+	attachCharacterSpawnControl(player)
+	spawnDuelCharacter(player)
+	BotService.setTarget(player)
+
+	Net.event("DuelStarted"):FireClient(player, {
+		opponentUserId = 0,
+		opponentName = Config.BOT.Name,
+		maxRounds = Config.MAX_ROUNDS,
+		roundTime = Config.ROUND_TIME,
+		youAreFirst = true,
+		botMatch = true,
+	})
+	Net.event("LoadoutChanged"):FireClient(player, Loadout.toClient(Loadout.get(player) :: any), { type = "matchStart" })
+	Net.event("DuelStarted"):FireAllClients({
+		players = {
+			{ userId = player.UserId, name = player.DisplayName },
+			{ userId = 0, name = Config.BOT.Name, isBot = true },
+		},
+		maxRounds = Config.MAX_ROUNDS,
+		roundTime = Config.ROUND_TIME,
+		botMatch = true,
+	})
+	broadcastLeaderboard()
+	Log.info(`Mode latihan: {Util.getDisplayName(player)} vs {Config.BOT.Name}`)
+	machine:startMatch()
+	return true
+end
+
 function DuelService.startMatch(a: Player, b: Player): boolean
 	if isRunning or not machine then
 		return false
 	end
 	isRunning = true
+	botMatch = false
+	botScore = 0
 	matchPlayers = { a, b }
 	score = { [a] = 0, [b] = 0 }
 	records = {}
@@ -3718,6 +4533,10 @@ function DuelService.setup()
 	SpawnManager.setLobbySpawn(MapBuilder.getLobbySpawn())
 	SpawnManager.setupGlobalSpawn()
 	CombatService.bind(DuelService)
+	BotService.bind(DuelService)
+	if Config.BOT.Enabled then
+		BotService.setup()
+	end
 	bindRemoteHandlers()
 
 	-- Timer ronde + deteksi transisi state untuk unlock pemain.
@@ -3843,7 +4662,7 @@ function DuelService.setup()
 		end
 	end)
 
-	print(`[DuelPoint] Sistem siap. {Config.GAME_NAME} v1.0 · {#Config.WEAPONS} senjata`)
+	Log.info(`Sistem siap. {Config.GAME_NAME} v1.0 · {#Config.WEAPONS} senjata`)
 end
 
 return DuelService
@@ -5124,7 +5943,11 @@ local function bindEvents(stateRef: any)
 			end
 		end
 		HUD.setSpectatorMode(false)
-		HUD.banner("DUEL DIMULAI", "Ronde pertama sebentar lagi", 2.2, Config.COLORS.Accent)
+		if payload.botMatch then
+			HUD.banner("MODE LATIHAN", `Lawan: {Config.BOT.Name} · lawan bot untuk latihan`, 2.6, Config.COLORS.Accent)
+		else
+			HUD.banner("DUEL DIMULAI", "Ronde pertama sebentar lagi", 2.2, Config.COLORS.Accent)
+		end
 	end)
 
 	Net.event("RoundBanner").OnClientEvent:Connect(function(payload)
@@ -5151,6 +5974,9 @@ local function bindEvents(stateRef: any)
 		CameraController.addShake(0.5 + math.min(1.4, (payload.amount or 10) / 40))
 		Audio.damageTaken()
 		HUD.showDamageDirection(payload.shooterName, payload.fromPosition)
+		if payload.weaponId == "bot" then
+			HUD.notify("danger", `{Config.BOT.Name} menembakmu!`)
+		end
 		--- indikator arah damage sederhana: kilatan merah di pinggir layar
 		local vignette = Theme.new("Frame", {
 			Name = "DamageVignette",
@@ -5603,7 +6429,7 @@ local function build()
 	local rules = Theme.panel({
 		Name = "Rules",
 		Position = UDim2.new(0, 40, 0, 380),
-		Size = UDim2.new(0, 360, 0, 180),
+		Size = UDim2.new(0, 360, 0, 200),
 		Parent = screen,
 	})
 	Theme.label({
@@ -5615,6 +6441,19 @@ local function build()
 		Text = "CARA BERMAIN",
 		Parent = rules,
 	})
+	Theme.label({
+		Name = "BotInfo",
+		Position = UDim2.new(0, 18, 0, 120),
+		Size = UDim2.new(1, -36, 0, 34),
+		TextSize = 10,
+		TextColor3 = Config.COLORS.Accent,
+		Text = Config.BOT.Enabled
+			and `Solo? Kamu akan melawan {Config.BOT.Name} otomatis bila sendirian.`
+			or "Mode bot dimatikan (Config.BOT.Enabled = false).",
+		TextWrapped = true,
+		Parent = rules,
+	})
+
 	Theme.label({
 		Position = UDim2.new(0, 18, 0, 34),
 		Size = UDim2.new(1, -36, 0, 130),
@@ -7417,6 +8256,11 @@ local ___bundled = true
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
+local Config: any = nil
+pcall(function()
+	Config = require_module("Config")
+end)
+
 -- Bundler menambahkan `local ___bundled = true` tepat sebelum baris ini.
 -- Di mode Rojo penanda itu tidak ada, jadi modul dibaca dari folder asli.
 local DuelService
@@ -7480,7 +8324,12 @@ if not ok then
 	Players.PlayerAdded:Connect(showError)
 end
 
-if RunService:IsStudio() then
+-- Log startup memakai Config.DEBUG.Silent agar mode senyap juga berlaku di sini.
+local silent = false
+if Config and Config.DEBUG then
+	silent = Config.DEBUG.Silent == true
+end
+if RunService:IsStudio() and not silent then
 	print("[DuelPoint] Server berjalan di Studio. Gunakan Test > Clients and Servers (2 pemain) untuk mencoba duel.")
 end
 
