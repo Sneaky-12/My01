@@ -1,0 +1,13 @@
+{
+  "name": "duelpoint-nodecheck",
+  "private": true,
+  "type": "module",
+  "description": "Kompilasi Luau & test runner untuk proyek DuelPoint",
+  "scripts": {
+    "check": "node check.mjs",
+    "test": "node test-runner.mjs ../../tests/round_machine_test.luau && node test-runner.mjs ../../tests/weapon_physics_test.luau"
+  },
+  "dependencies": {
+    "@luau-rs/luau": "^0.739.0"
+  }
+}

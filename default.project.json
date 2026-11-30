@@ -1,0 +1,27 @@
+{
+  "name": "DuelPoint",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "DuelPoint": {
+        "$path": "src/shared/DuelPoint"
+      }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "DuelPoint": {
+        "$path": "src/server/DuelPoint"
+      }
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "DuelPoint": {
+          "$path": "src/client/DuelPoint"
+        }
+      }
+    }
+  }
+}

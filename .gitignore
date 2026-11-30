@@ -1,0 +1,16 @@
+# Dependensi tooling (tidak perlu di-commit)
+tools/nodecheck/node_modules/
+tools/nodecheck/package-lock.json
+
+# Artefak build lokal
+*.rbxl
+*.rbxlx
+*.rbxm
+*.rbxmx
+*.sourcemap
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
