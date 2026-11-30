@@ -1,6 +1,5 @@
 # Dependensi tooling (tidak perlu di-commit)
 tools/nodecheck/node_modules/
-tools/nodecheck/package-lock.json
 
 # Artefak build lokal
 *.rbxl
